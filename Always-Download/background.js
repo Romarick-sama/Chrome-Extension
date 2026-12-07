@@ -28,11 +28,14 @@ async function getTracked() {
   return new Set(tracked);
 }
 
+// Enregistre la liste, met à jour le badge, et n'active le minuteur que s'il y a
+// quelque chose à relancer (sinon l'extension ne se réveille pas toutes les 30 s).
 async function saveTracked(tracked) {
   await chrome.storage.local.set({ tracked: [...tracked] });
   const n = tracked.size;
   await chrome.action.setBadgeText({ text: n ? String(n) : "" });
-  await chrome.action.setBadgeBackgroundColor({ color: "#d97706" });
+  if (n) await ensureAlarm();
+  else await chrome.alarms.clear(ALARM);
 }
 
 function isRetryable(error, alreadyTracked) {
@@ -40,8 +43,7 @@ function isRetryable(error, alreadyTracked) {
 }
 
 async function ensureAlarm() {
-  const alarm = await chrome.alarms.get(ALARM);
-  if (!alarm) {
+  if (!(await chrome.alarms.get(ALARM))) {
     await chrome.alarms.create(ALARM, { periodInMinutes: RETRY_EVERY_MINUTES });
   }
 }
@@ -66,16 +68,23 @@ async function restartFromScratch(item) {
   }
 }
 
-async function retryAll() {
-  if (!navigator.onLine) return;
-
+// Ajoute au suivi les téléchargements coupés par le réseau pendant que l'extension
+// ne tournait pas (navigateur fermé, extension mise à jour).
+async function scanInterrupted() {
   const tracked = await getTracked();
-
   const since = new Date(Date.now() - SCAN_MAX_AGE_HOURS * 3600 * 1000).toISOString();
   const interrupted = await chrome.downloads.search({ state: "interrupted", startedAfter: since });
   for (const item of interrupted) {
     if (NETWORK_ERRORS.has(item.error)) tracked.add(item.id);
   }
+  await saveTracked(tracked);
+}
+
+async function retryAll() {
+  if (!navigator.onLine) return;
+
+  const tracked = await getTracked();
+  if (!tracked.size) return saveTracked(tracked);
 
   for (const id of [...tracked]) {
     const [item] = await chrome.downloads.search({ id });
@@ -132,7 +141,6 @@ chrome.downloads.onChanged.addListener((delta) => {
       tracked.delete(delta.id);
     }
     await saveTracked(tracked);
-    await ensureAlarm();
   });
 });
 
@@ -142,14 +150,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 self.addEventListener("online", () => withLock(retryAll));
 
-chrome.runtime.onInstalled.addListener(() => {
-  ensureAlarm();
-  withLock(retryAll);
-});
+function onBrowserStart() {
+  chrome.action.setBadgeBackgroundColor({ color: "#d97706" });
+  withLock(async () => {
+    await scanInterrupted();
+    await retryAll();
+  });
+}
 
-chrome.runtime.onStartup.addListener(() => {
-  ensureAlarm();
-  withLock(retryAll);
-});
-
-ensureAlarm();
+chrome.runtime.onInstalled.addListener(onBrowserStart);
+chrome.runtime.onStartup.addListener(onBrowserStart);
