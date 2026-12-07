@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Relance auto des téléchargements",
+  "version": "1.0",
+  "description": "Relance automatiquement les téléchargements interrompus par une coupure de connexion, jusqu'à ce qu'ils soient terminés.",
+  "permissions": ["downloads", "alarms", "storage"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Relance auto des téléchargements"
+  }
+}
